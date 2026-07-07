@@ -141,13 +141,13 @@ def setup_routes(app):
     app.add_routes(router)
 
 
-from ..server import PromptServer
+from server import PromptServer
 
 AIOHTTP_APP = None
 
 
 @PromptServer.instance.app.on_startup.append
-def register(_app):
+async def register(_app):
     global AIOHTTP_APP
     AIOHTTP_APP = _app
     setup_routes(AIOHTTP_APP)
