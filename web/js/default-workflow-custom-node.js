@@ -5,8 +5,6 @@
  *   1. Ensure custom_nodes/comfyui-default-workflow/ is installed.
  *   2. Copy this file to ComfyUI/web/js/default-workflow-custom-node.js
  *   3. Restart ComfyUI or reload the page.
- *
- * Configure via Settings > Comfy > Default Workflow.
  */
 
 import { app } from "../../scripts/app.js";
@@ -20,8 +18,7 @@ const CONFIG = {
 };
 
 async function apiFetch(path, options) {
-    const resp = await fetch(`${API_BASE}${path}`, options);
-    return resp;
+    return fetch(`${API_BASE}${path}`, options);
 }
 
 async function updateBackendSetting(key, value) {
@@ -32,55 +29,6 @@ async function updateBackendSetting(key, value) {
             body: JSON.stringify({ [key]: value }),
         });
     } catch (_) {}
-}
-
-function shouldSkipLoad() {
-    try {
-        return localStorage.getItem(CONFIG.STORAGE_KEY) === "true";
-    } catch (_) {
-        return false;
-    }
-}
-
-function markAsLoaded() {
-    try {
-        localStorage.setItem(CONFIG.STORAGE_KEY, "true");
-    } catch (_) {}
-}
-
-async function fetchWorkflow() {
-    const cfgRes = await apiFetch("/config");
-    if (!cfgRes.ok) return null;
-    const cfg = await cfgRes.json();
-    if (!cfg.enabled) return null;
-
-    const wfRes = await apiFetch("");
-    if (!wfRes.ok) return null;
-    return wfRes.json();
-}
-
-async function loadDefaultWorkflow(retries = 0) {
-    if (shouldSkipLoad()) return;
-
-    try {
-        const workflow = await fetchWorkflow();
-        if (!workflow || typeof workflow !== "object") {
-            throw new Error("Invalid or missing workflow");
-        }
-        await app.loadGraphData(workflow);
-        markAsLoaded();
-        console.log("[DefaultWorkflow.CustomNode] Loaded via backend API.");
-    } catch (error) {
-        console.warn(
-            `[DefaultWorkflow.CustomNode] Attempt ${retries + 1} failed:`,
-            error.message
-        );
-        if (retries < CONFIG.MAX_RETRIES) {
-            await new Promise((r) => setTimeout(r, CONFIG.RETRY_DELAY_MS));
-            return loadDefaultWorkflow(retries + 1);
-        }
-        console.error("[DefaultWorkflow.CustomNode] All retries exhausted.");
-    }
 }
 
 function getSetting(key) {
@@ -106,7 +54,7 @@ app.registerExtension({
             id: "Comfy.DefaultWorkflow.Url",
             name: "Default workflow path",
             type: "text",
-            defaultValue: "default.json",
+            defaultValue: "印花提取-最终版.json",
             onChange: (value) =>
                 updateBackendSetting(
                     "path",
@@ -116,41 +64,60 @@ app.registerExtension({
     ],
 
     async setup() {
+        console.log("[DefaultWorkflow.CustomNode] initializing...");
+
         const enabled = getSetting("Comfy.DefaultWorkflow.Enabled");
         if (enabled === false) {
             console.log("[DefaultWorkflow.CustomNode] Disabled by setting.");
             return;
         }
 
-        await apiFetch("/config", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ enabled: true }),
-        }).catch(() => {});
-
-        const comfyApp = app;
-        if (!comfyApp) return;
-
-        const orig = comfyApp.loadGraphData?.bind(comfyApp);
-        if (orig) {
-            comfyApp.loadGraphData = async function (data) {
-                const result = await orig(data);
-                const empty =
-                    !data ||
-                    ((!data.nodes || data.nodes.length === 0) &&
-                        (!data.groups || data.groups.length === 0));
-                if (empty) {
-                    try {
-                        localStorage.removeItem(CONFIG.STORAGE_KEY);
-                    } catch (_) {}
-                    setTimeout(() => loadDefaultWorkflow(), CONFIG.LOAD_DELAY_MS);
-                }
-                return result;
-            };
+        if (localStorage.getItem(CONFIG.STORAGE_KEY)) {
+            console.log("[DefaultWorkflow.CustomNode] already loaded this session.");
+            return;
         }
 
-        [CONFIG.LOAD_DELAY_MS, CONFIG.LOAD_DELAY_MS * 3, CONFIG.LOAD_DELAY_MS * 6]
-            .forEach((d) => setTimeout(() => loadDefaultWorkflow(), d));
+        const tryLoad = async (retries = 0) => {
+            try {
+                // Fetch config to get label, then fetch workflow
+                const cfgRes = await apiFetch("/config");
+                if (!cfgRes.ok) throw new Error("Config API returned " + cfgRes.status);
+                const cfg = await cfgRes.json();
+                if (!cfg.enabled) {
+                    console.log("[DefaultWorkflow.CustomNode] Disabled by backend config.");
+                    return;
+                }
+
+                const wfRes = await apiFetch("");
+                if (!wfRes.ok) throw new Error("Workflow API returned " + wfRes.status);
+                const data = await wfRes.json();
+                if (!data || typeof data !== "object")
+                    throw new Error("Invalid workflow data");
+
+                // Use handleFile to load with proper filename in title
+                const filename = cfg.label + ".json";
+                const blob = new Blob([JSON.stringify(data)], {type: "application/json"});
+                const file = new File([blob], filename, {type: "application/json"});
+                await app.handleFile(file);
+
+                localStorage.setItem(CONFIG.STORAGE_KEY, "true");
+                console.log("[DefaultWorkflow.CustomNode] loaded:", filename);
+            } catch (err) {
+                console.warn("[DefaultWorkflow.CustomNode] attempt", retries + 1, "failed:", err.message);
+                if (retries < CONFIG.MAX_RETRIES) {
+                    await new Promise((r) => setTimeout(r, CONFIG.RETRY_DELAY_MS));
+                    return tryLoad(retries + 1);
+                }
+                console.error("[DefaultWorkflow.CustomNode] all retries exhausted.");
+            }
+        };
+
+        setTimeout(() => tryLoad(), CONFIG.LOAD_DELAY_MS);
+
+        // Also try at staggered intervals
+        setTimeout(() => {
+            if (!localStorage.getItem(CONFIG.STORAGE_KEY)) tryLoad();
+        }, CONFIG.LOAD_DELAY_MS * 3);
 
         console.log("[DefaultWorkflow.CustomNode] Extension initialized.");
     },

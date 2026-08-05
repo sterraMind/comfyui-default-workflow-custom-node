@@ -1,158 +1,79 @@
 """
 ComfyUI Custom Node: Default Workflow Manager
 
-Provides a backend API endpoint that returns the configured default workflow.
-The frontend extension (default-workflow-custom-node.js) calls this API to load the workflow.
+Provides a backend API to discover and load workflow files from the user's
+workflows directory. The frontend extension calls this API to auto-load
+a default workflow on startup.
 
 Installation:
   1. Copy this directory to ComfyUI/custom_nodes/comfyui-default-workflow/
   2. Restart ComfyUI
 
 API Endpoints:
-  GET  /default-workflow/config          Returns current configuration
-  GET  /default-workflow                 Returns the workflow JSON
-  PUT  /default-workflow/config          Update configuration
-  DELETE /default-workflow/config        Disable auto-load
+  GET /default-workflow/list    List all workflow files
+  GET /default-workflow/load    Load a workflow (auto-detect if no name param)
+
+Settings (via ComfyUI Settings panel):
+  Comfy.DefaultWorkflow.Enabled    Boolean toggle
+  Comfy.DefaultWorkflow.Filename   Optional override filename
 """
 
-import json
 import os
+import json
 import logging
 from aiohttp import web
+from server import PromptServer
+
+WEB_DIRECTORY = "./web"
+NODE_CLASS_MAPPINGS = {}
 
 logger = logging.getLogger("comfyui-default-workflow")
 
-DEFAULT_CONFIG = {
-    "enabled": True,
-    "path": "/user/default/workflows/default.json",
-    "label": "Default Workflow",
-}
 
-
-def get_config_path():
-    """Locate config file under user/default/ in ComfyUI root."""
+def _get_workflows_dir():
+    """Locate the user/default/workflows/ directory."""
     base = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    user_dir = os.path.join(base, "user", "default")
-    os.makedirs(user_dir, exist_ok=True)
-    return os.path.join(user_dir, "default_workflow_config.json")
+    return os.path.join(base, "user", "default", "workflows")
 
 
-def load_config():
-    path = get_config_path()
-    if os.path.exists(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                loaded = json.load(f)
-            return {**DEFAULT_CONFIG, **loaded}
-        except (json.JSONDecodeError, IOError):
-            pass
-    return dict(DEFAULT_CONFIG)
+def _discover_workflows():
+    """Return sorted list of .json workflow files."""
+    wf_dir = _get_workflows_dir()
+    if not os.path.exists(wf_dir):
+        return []
+    return sorted([f for f in os.listdir(wf_dir) if f.endswith(".json")])
 
 
-def save_config(config):
-    path = get_config_path()
+@PromptServer.instance.routes.get("/default-workflow/list")
+async def list_workflows(request):
+    return web.json_response(_discover_workflows())
+
+
+@PromptServer.instance.routes.get("/default-workflow/load")
+async def load_workflow(request):
+    name = request.rel_url.query.get("name", "")
+
+    # Auto-detect: use first workflow if no name specified
+    if not name:
+        files = _discover_workflows()
+        if not files:
+            return web.json_response({"error": "No workflow files found"}, status=404)
+        name = files[0]
+
+    # Prevent path traversal
+    if ".." in name or "/" in name or "\\" in name:
+        return web.json_response({"error": "Invalid filename"}, status=400)
+
+    wf_path = os.path.join(_get_workflows_dir(), name)
+    if not os.path.exists(wf_path):
+        return web.json_response({"error": f"Workflow not found: {name}"}, status=404)
+
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
-        return True
-    except IOError as e:
-        logger.error("Failed to save config: %s", e)
-        return False
+        with open(wf_path, encoding="utf-8") as f:
+            workflow = json.load(f)
+        return web.json_response(workflow)
+    except (json.JSONDecodeError, IOError) as e:
+        return web.json_response({"error": str(e)}, status=500)
 
 
-def resolve_workflow_path(relative_path):
-    """Resolve a path relative to ComfyUI root or user/default/workflows/."""
-    base = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-
-    if relative_path.startswith("/"):
-        resolved = os.path.join(base, relative_path.lstrip("/"))
-        if os.path.exists(resolved):
-            return resolved
-        return resolved
-
-    candidates = [
-        os.path.join(base, "user", "default", "workflows", relative_path),
-        os.path.join(base, relative_path),
-    ]
-    for c in candidates:
-        if os.path.exists(c):
-            return c
-    return candidates[0]
-
-
-def setup_routes(app):
-    router = web.RouteTableDef()
-
-    @router.get("/default-workflow/config")
-    async def get_config(request):
-        return web.json_response(load_config())
-
-    @router.get("/default-workflow")
-    async def get_workflow(request):
-        config = load_config()
-        if not config.get("enabled", True):
-            return web.json_response({"error": "Default workflow is disabled"}, status=404)
-
-        wf_path = resolve_workflow_path(config.get("path", ""))
-        if not os.path.exists(wf_path):
-            return web.json_response(
-                {"error": f"Workflow file not found: {wf_path}"}, status=404
-            )
-
-        try:
-            with open(wf_path, encoding="utf-8") as f:
-                workflow = json.load(f)
-            return web.json_response(workflow)
-        except (json.JSONDecodeError, IOError) as e:
-            return web.json_response({"error": str(e)}, status=500)
-
-    @router.put("/default-workflow/config")
-    async def update_config(request):
-        try:
-            body = await request.json()
-        except json.JSONDecodeError:
-            return web.json_response({"error": "Invalid JSON"}, status=400)
-
-        config = load_config()
-        if "enabled" in body:
-            config["enabled"] = bool(body["enabled"])
-        if "path" in body:
-            resolved = resolve_workflow_path(body["path"])
-            if not os.path.exists(resolved):
-                return web.json_response(
-                    {"error": f"Workflow file not found: {resolved}"}, status=400
-                )
-            config["path"] = body["path"]
-        if "label" in body:
-            config["label"] = str(body["label"])
-
-        if save_config(config):
-            return web.json_response({"success": True, "config": config})
-        return web.json_response({"error": "Failed to save config"}, status=500)
-
-    @router.delete("/default-workflow/config")
-    async def disable_config(request):
-        config = load_config()
-        config["enabled"] = False
-        if save_config(config):
-            return web.json_response({"success": True, "enabled": False})
-        return web.json_response({"error": "Failed to save config"}, status=500)
-
-    app.add_routes(router)
-
-
-from server import PromptServer
-
-AIOHTTP_APP = None
-
-
-@PromptServer.instance.app.on_startup.append
-async def register(_app):
-    global AIOHTTP_APP
-    AIOHTTP_APP = _app
-    setup_routes(AIOHTTP_APP)
-    logger.info("DefaultWorkflow custom node routes registered.")
-
-
-NODE_CLASS_MAPPINGS = {}
-NODE_DISPLAY_NAME_MAPPINGS = {}
+logger.info("DefaultWorkflow routes registered.")
