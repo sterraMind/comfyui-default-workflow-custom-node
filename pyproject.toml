@@ -1,0 +1,34 @@
+# Metadata for the ComfyUI custom node and the Comfy Registry.
+#
+# This node is installed by ComfyUI-Manager via git clone into
+# custom_nodes/<name>/ — it is not a pip-installed package, so there is no
+# [build-system] / setuptools packaging here. The `name` field below decides
+# the directory name ComfyUI-Manager clones into.
+
+[project]
+name = "comfyui-default-workflow"
+version = "0.1.0"
+description = "Auto-load a default workflow on ComfyUI startup via a small backend API and frontend extension."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["comfyui", "custom-node", "workflow", "default-workflow", "automation"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+# Runtime dependency (aiohttp) ships with ComfyUI; see requirements.txt.
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/YOUR_GITHUB_HANDLE/comfyui-default-workflow"
+
+# Comfy Registry publishing metadata.
+# PublisherId comes from your Comfy Registry account (the text after "@" on
+# your profile page). Leave these as placeholders until you publish.
+[tool.comfy]
+PublisherId = "YOUR_PUBLISHER_ID"
+DisplayName = "Default Workflow"

@@ -1,0 +1,8 @@
+# Python dependencies for this custom node.
+#
+# The only import outside the Python standard library is `aiohttp`, which is
+# already provided by the ComfyUI runtime. Nothing extra needs to be pip
+# installed, so this file is intentionally empty of pinned requirements.
+#
+# If you later add a third-party import, list it here (unpinned or loosely
+# pinned) and ComfyUI-Manager will install it automatically on install.
