@@ -1,183 +1,126 @@
-# ComfyUI Default Workflow Manager (Custom Node + Extension)
+# ComfyUI Default Workflow Manager
 
-A full-stack solution for managing a configurable default workflow in ComfyUI. This package includes both a backend Custom Node (Python) that exposes a configuration API, and a frontend extension that loads the workflow via that API.
+Auto-load a default workflow when ComfyUI starts. A small backend custom node
+exposes two read-only API endpoints, and a frontend extension calls them on
+startup to load a workflow from your `user/default/workflows/` directory.
 
-## Components
+## How it works
 
-| Component | Purpose |
-|-----------|---------|
-| `custom_nodes/comfyui-default-workflow/__init__.py` | Backend API — serves config and workflow JSON |
-| `web/js/default-workflow-custom-node.js` | Frontend extension — calls the backend API |
-| `web/js/default-workflow.js` | Standalone variant — load from a static file instead of the API |
+1. The custom node scans `ComfyUI/user/default/workflows/` and serves the
+   workflow list and file contents through two HTTP endpoints.
+2. The frontend extension (`web/default-workflow.js`) runs once per browser
+   session, reads the user settings, fetches the workflow, and loads it into
+   the canvas with `app.handleFile()`.
+3. A `localStorage` flag prevents repeated loading within the same session.
 
-## Architecture
+## Repository layout
 
 ```
-Browser (ComfyUI frontend)
-    │
-    ├── default-workflow-custom-node.js
-    │       │
-    │       ├── GET /default-workflow/config  ──── Custom Node API
-    │       │       └── { enabled, path, label }
-    │       │
-    │       └── GET /default-workflow  ─────────── Custom Node API
-    │               └── <workflow JSON>
-    │
-    └── app.loadGraphData(workflow)  ────────── ComfyUI native
+.
+├── __init__.py              # Custom node entry: registers the API routes
+├── web/
+│   └── default-workflow.js  # Frontend extension (served via WEB_DIRECTORY)
+├── pyproject.toml           # Package metadata (required by Comfy Registry)
+├── requirements.txt         # Python dependencies
+└── README.md
 ```
 
 ## Installation
 
-1. Copy the `custom_nodes/comfyui-default-workflow/` directory into your ComfyUI installation:
-
-   ```
-   ComfyUI/
-   └── custom_nodes/
-       └── comfyui-default-workflow/
-           └── __init__.py
-   ```
-
-2. Copy the frontend extension into ComfyUI:
-
-   ```
-   ComfyUI/
-   └── web/
-       └── js/
-           └── default-workflow-custom-node.js
-   ```
-
-3. Restart ComfyUI. The API endpoints are registered automatically on server startup.
-
-## API Reference
-
-### `GET /default-workflow/config`
-
-Returns the current default workflow configuration.
-
-**Response:**
-```json
-{
-  "enabled": true,
-  "path": "/user/default/workflows/default.json",
-  "label": "My Default Workflow"
-}
-```
-
-### `GET /default-workflow`
-
-Returns the workflow JSON directly.
-
-**Response:** `<workflow JSON object>` or:
-```json
-{ "error": "Default workflow is disabled" }  // 404
-{ "error": "Workflow file not found" }        // 404
-```
-
-### `PUT /default-workflow/config`
-
-Update the configuration at runtime.
-
-**Request body:**
-```json
-{
-  "path": "/user/default/workflows/another-workflow.json",
-  "enabled": true,
-  "label": "Updated Label"
-}
-```
-
-### `DELETE /default-workflow/config`
-
-Disable auto-load without removing the configuration.
-
-**Response:**
-```json
-{ "success": true, "enabled": false }
-```
-
-## Configuration Persistence
-
-The Custom Node persists configuration to:
+Copy (or clone) this repository into your ComfyUI custom nodes directory:
 
 ```
-ComfyUI/user/default/default_workflow_config.json
+ComfyUI/
+└── custom_nodes/
+    └── comfyui-default-workflow/
+        ├── __init__.py
+        └── web/
+            └── default-workflow.js
 ```
 
-This file is created on first save and survives restarts. You can edit it manually:
+Restart ComfyUI. The routes are registered automatically on startup
+(`WEB_DIRECTORY = "./web"` makes ComfyUI serve the frontend extension).
+
+## Settings
+
+Configured in ComfyUI's settings panel (gear icon):
+
+| Setting | Type | Default | Meaning |
+|---------|------|---------|---------|
+| `Comfy.DefaultWorkflow.Enabled` | boolean | `true` | Master switch for auto-loading |
+| `Comfy.DefaultWorkflow.Filename` | text | `""` | Workflow filename to load; empty means auto-detect (first file) |
+
+## API reference
+
+### `GET /default-workflow/list`
+
+Returns the names of all `.json` workflow files in `user/default/workflows/`,
+sorted alphabetically.
 
 ```json
-{
-  "enabled": true,
-  "path": "/user/default/workflows/default.json",
-  "label": "Default Workflow"
-}
+["workflow-a.json", "workflow-b.json"]
 ```
 
-## Frontend Extension Behavior
+### `GET /default-workflow/load`
 
-`default-workflow-custom-node.js`:
+Returns the workflow JSON. Query parameter `name` is optional; without it the
+first file (alphabetically) is used.
 
-1. Calls `GET /default-workflow/config` on startup.
-2. If `enabled` is `false`, it silently skips loading.
-3. If enabled, calls `GET /default-workflow` to fetch the workflow JSON.
-4. Calls `app.loadGraphData(workflow)` to render it in ComfyUI.
-5. Sets a `localStorage` flag to prevent re-loading within the same session.
-6. If the user clears the canvas manually, the flag resets and the default loads again.
+| Status | Body |
+|--------|------|
+| 200 | Workflow JSON object |
+| 400 | `{"error": "Invalid filename"}` (path traversal attempt) |
+| 404 | `{"error": "No workflow files found"}` (no `name` and none exist) or `{"error": "Workflow not found: <name>"}` |
+| 500 | `{"error": "<details>"}` (file read or JSON parse error) |
 
-## Switching Default Workflows
-
-### Via API (runtime)
+Example:
 
 ```bash
-curl -X PUT http://<comfyui-host>:8188/default-workflow/config \
-  -H "Content-Type: application/json" \
-  -d '{"path": "/user/default/workflows/new-workflow.json", "enabled": true}'
+curl "http://<comfyui-host>:8188/default-workflow/load?name=workflow-a.json"
 ```
 
-### Via config file (static)
+## Frontend behavior
 
-Edit `user/default/default_workflow_config.json` and restart ComfyUI:
+`web/default-workflow.js` registers the extension `Comfy.DefaultWorkflow`:
+
+1. Skips loading if the session flag `Comfy.DefaultWorkflow.Loaded` is set in
+   `localStorage`, or if the `Enabled` setting is `false`.
+2. Waits 800 ms, then requests `/default-workflow/load` (with `?name=` when a
+   filename is configured).
+3. Wraps the response in a `File` — when no filename is configured it first
+   calls `/default-workflow/list` to pick a display name — and calls
+   `app.handleFile()` so the workflow title displays correctly.
+4. Retries up to 3 times (1 s apart) on failure, then gives up.
+
+Clearing the canvas does not reset the flag; reload the page to trigger
+another auto-load.
+
+## Publishing to ComfyUI-Manager
+
+ComfyUI-Manager discovers custom nodes through its curated list. To get listed:
+
+1. Push this repository to GitHub (public).
+2. Fork `Comfy-Org/ComfyUI-Manager`, add an entry to `custom-node-list.json`,
+   and open a pull request:
 
 ```json
 {
-  "enabled": true,
-  "path": "/user/default/workflows/new-workflow.json",
-  "label": "New Default"
+  "author": "<your-github-handle>",
+  "title": "ComfyUI Default Workflow",
+  "reference": "https://github.com/<your-github-handle>/comfyui-default-workflow",
+  "files": ["https://github.com/<your-github-handle>/comfyui-default-workflow"],
+  "install_type": "git-clone",
+  "description": "Auto-load a default workflow on ComfyUI startup."
 }
 ```
 
-### Via frontend config (quick switch)
+3. Before submitting, select `Use local DB` in the Manager and confirm the
+   list loads without JSON errors in the *Install Custom Nodes* dialog.
 
-Edit `CONFIG.DEFAULT_WORKFLOW_URL` in `default-workflow.js`:
+For the official Comfy Registry route (publisher account, API key, GitHub
+Action publishing), see the `pyproject.toml` `[tool.comfy]` section and the
+Comfy Registry documentation.
 
-```javascript
-const CONFIG = {
-    DEFAULT_WORKFLOW_URL: "/user/default/workflows/new-workflow.json",
-    // ...
-};
-```
+## License
 
-## Comparison with Solution A (Pure Extension)
-
-| Feature | Solution A (Pure Extension) | Solution B (Custom Node + Extension) |
-|---------|---------------------------|--------------------------------------|
-| Backend API | None | Yes — `/default-workflow/*` |
-| Runtime config switch | No (edit JS or restart) | Yes — `PUT /default-workflow/config` |
-| Persistence | None (frontend-only) | `default_workflow_config.json` |
-| Multiple workflows | No | Yes (via API) |
-| Setup complexity | Minimal | Moderate |
-| Uses Custom Node | No | Yes |
-| Upgrade safety | High | High (isolated node) |
-
-## File Layout
-
-```
-comfyui-default-workflow-custom-node/
-├── custom_nodes/
-│   └── comfyui-default-workflow/
-│       └── __init__.py          ← Backend Custom Node
-└── web/
-    └── js/
-        ├── default-workflow-custom-node.js   ← Frontend extension (API mode)
-        └── default-workflow.js               ← Frontend extension (static file mode)
-```
+MIT (see `pyproject.toml`).
