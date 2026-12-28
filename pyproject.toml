@@ -27,8 +27,8 @@ dependencies = []
 Repository = "https://github.com/sterraMind/comfyui-default-workflow-custom-node"
 
 # Comfy Registry publishing metadata.
-# PublisherId comes from your Comfy Registry account (the text after "@" on
-# your profile page). Leave these as placeholders until you publish.
+# PublisherId is the account name on the Comfy Registry profile page
+# (registry.comfy.org/publishers/sterramind).
 [tool.comfy]
-PublisherId = "YOUR_PUBLISHER_ID"
+PublisherId = "sterramind"
 DisplayName = "Default Workflow"
